@@ -95,7 +95,7 @@ the account once (Govee emails a verification code):
 ```console
 op read "op://Private/auth.govee.com/password" | govee auth login-account --stdin --email you@example.com
 # → status "code_sent"; then, with the code from the email:
-op read "op://Private/auth.govee.com/password" | govee auth login-account --stdin --email you@example.com --code 123456
+govee auth login-account --code 123456
 
 govee rooms list                                 # rooms with device counts
 govee rooms devices                              # device-rooms/v1, for `ghome audit --expect -`
@@ -104,6 +104,19 @@ govee rooms create Storage
 govee rooms rename "Guest Bedroom" Gym
 govee rooms delete Loft                          # only when empty
 ```
+
+The password is kept in the keychain with the session (one item, so no
+second prompt), and only once Govee has accepted it. When Govee expires the
+session, the next `rooms` or `devices` command signs in again with it, once,
+using the same client id. If that fails (Govee wants a new emailed code, or
+refuses the password, which is then forgotten), `rooms` commands stop with
+exit 3 and say what to run, and `devices list|get` print the same as a
+warning and list what the API key sees, without rooms. Nothing is emailed
+until you run `govee auth login-account`, which then needs only `--code`. `govee auth status` asks Govee whether the stored
+session still works (`account_session.token`: `accepted`, `rejected`,
+`unknown` or `none`; `password_stored`). `auth logout-account` removes the
+session and the password. The MCP server never signs in; it reads with the
+stored session only.
 
 Room writes prompt for confirmation unless `--force`; non-interactive runs
 (`--json`, a pipe, an agent) must pass `--force` or they stop with exit 6

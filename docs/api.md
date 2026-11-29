@@ -101,7 +101,8 @@ Authorization: Bearer <token>            (after login)
 ```
 
 Responses carry their own `status` (200 on success; 401/403 → exit 3 with a
-pointer at `auth login-account`) and `message`.
+pointer at `auth login-account`; only the first device list of a `rooms` or
+`devices` command tries a renewal first, below) and `message`.
 
 **Trap — old `appVersion`s are rejected.** The header set mirrors the iOS
 app of 2026-08; a version Govee has retired gets a non-200 status with a
@@ -121,8 +122,20 @@ generic message. Bump the constants together when that happens.
 **Trap — the code is bound to the `clientId`.** A new client id per attempt
 makes every code "wrong". `govee` generates the id once, stores it in the
 keychain item *before* the first request, and reuses it on `--code`. The
-session item is `{token, account_id, client_id, email}` under `piekstra.govee`
-/ `account`; the config file records the email so the read is gated.
+session item is `{token, account_id, client_id, email, password}` under
+`piekstra.govee` / `account` (`password` is the one Govee last accepted, and
+absent in items written before 0.5.0); the config file records the email so
+the read is gated.
+
+**Renewal.** When the device list answers 401/403 and a password is stored,
+`rooms` and `devices` sign in once with it and the same client id, save the
+new token and read the list again. A 454 stops it (nothing is emailed;
+`auth login-account` requests the code). A 4xx other than 429 in the login's
+own JSON body forgets the stored password; a wire status from a non-JSON
+answer (a proxy's HTML 403), a 5xx or a 429 keeps it. For `rooms` these end
+with exit 3 (auth) or 5 (upstream). `devices list|get` turn them into a
+warning on stderr and exit by the Platform result. The MCP server never
+renews.
 
 Since 2026-05 Govee asks for the code on every login from a new client, so a
 headless login is always two invocations (`code_sent`, then `--code`).

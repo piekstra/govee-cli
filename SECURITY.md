@@ -1,6 +1,6 @@
 # Security
 
-`govee` holds two credentials, both only in the OS keychain under
+`govee` holds three secrets, all only in the OS keychain under
 `piekstra.govee`; nothing is written to disk and nothing is logged, at any
 verbosity:
 
@@ -8,10 +8,16 @@ verbosity:
   device on the Govee account — and, through the raw `api` passthrough, call
   anything the developer API exposes;
 - the **Govee Home account session** (`auth login-account`), a bearer token
-  for the app's private API that can read and rearrange the account's rooms.
-  The account password is used once to obtain it and never stored.
+  for the app's private API that can read and rearrange the account's rooms;
+- the **Govee account password**, kept in the same keychain item as the
+  session. It can mint new sessions after the token is revoked, so treat it
+  as the account itself. When Govee expires the session, `rooms` and
+  `devices` send it to Govee's login once to renew it. Only a password Govee
+  has accepted is kept, and one Govee later refuses is forgotten. The MCP
+  server reads the item without the password and never signs in.
 
-`govee auth logout` clears the account session; `--forget` also removes the
+`govee auth logout` and `govee auth logout-account` remove the account session
+and the password; `--forget` also removes the
 API key, the connector token (`mcp-http-token`, below) and the config file. Revoke a key server-side from the Govee Home app
 (Profile > Settings > Apply for API Key) — a revoked key is exit 3 here.
 

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5.0 — 2026-11-29
+
+- `auth login-account` keeps the account password in the keychain with the session, in the same
+  item. When Govee expires the session, `rooms` and `devices` sign in again with it once, with
+  the same client id, and save the new token. If Govee wants a new emailed code instead, `rooms`
+  commands stop with exit 3 and say to run `auth login-account`, which emails the code and then
+  needs only `--code`; `devices list|get` print that as a warning and list without rooms. A
+  renewal never sends an email by itself. The MCP server still never signs in.
+- `auth login-account` takes the stored password when no `--stdin` or `$GOVEE_PASSWORD` is
+  given, and only for the email it was stored with. `--stdin` and `$GOVEE_PASSWORD` still win.
+- `auth status` asks Govee whether the stored session works. `account_session.signed_in` is now
+  Govee's answer, not merely a stored token. It was `true` for a session Govee had expired.
+  `account_session.token` reads `accepted`, `rejected`, `unknown` or `none`, and
+  `password_stored` says whether a renewal can happen.
+- `auth logout-account` removes the stored password with the session.
+- Only a password Govee has accepted is kept: a mistyped one never replaces it. One Govee later
+  refuses in its login answer is forgotten (a proxy's non-JSON 403, a 5xx or a rate limit keeps
+  it), and `rooms` exits 3 saying how to sign in again, so later runs do not send it again.
+  `devices` then warns on every run that the account needs signing in, instead of quietly
+  listing without rooms. At a terminal, `auth login-account` then asks for the current password.
+- `auth logout` and `auth logout-account` remove the session and the stored password.
+  `auth logout --forget` removes them even when the config no longer records the account. The MCP server reads the item without the
+  password.
+- SECURITY.md and docs/api.md describe the stored password and the renewal.
+
 ## 0.4.2 — 2026-11-04
 
 - `auth logout --forget` says what it does not end: a running `govee mcp --http` keeps the token it started with, and one on `$GOVEE_MCP_TOKEN` never had an item to remove.

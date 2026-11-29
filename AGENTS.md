@@ -34,7 +34,12 @@ Run `make verify` before considering a change done — it's exactly what CI runs
   group under `src/cli/`; `src/cli/output.rs` is the one local composition
   over `pk_cli_core::output` (a list with scalar context).
 - `src/auth/` — `api_key` (env → config gate → keychain), `account` (the app
-  session as one JSON keychain item, `get_json`/`set_json`), `legacy` (the
+  session and the account password as one JSON keychain item,
+  `get_json`/`set_json`; `device_list` renews an expired session once with
+  the stored password and stops on a code request, `probe` backs
+  `auth status`), `login` (the `auth login-account` attempt loop and its
+  password persistence rules, tested against a scripted `AccountLogin`
+  fake), `legacy` (the
   one-time move from 0.1's `govee-cli` service via
   `CredentialStore::migrate_from`).
 - `src/api/client.rs` — the Platform API (async reqwest, `Govee-API-Key`
@@ -135,6 +140,8 @@ Live checks go through the installed binary by hand.
 - Runtime output legitimately carries all of that; that's the tool's job.
 - `auth login-account` triggers a real verification email from Govee. Don't
   run it in tests or CI; the login flow's parsing is unit-tested offline.
+  Session renewal is unit-tested against a scripted `AppAuth` fake. A
+  renewal never requests a code: only `auth login-account` emails one.
 - Room writes act on the owner's real Govee Home account. Don't run them to
   "test"; the membership/room-list logic is unit-tested against fixtures.
 

@@ -5,7 +5,8 @@ use pk_cli_core::CliError;
 use serde_json::{json, Value};
 
 use super::Ctx;
-use crate::api::app::{self, AppDevice, GoveeApp, PlatformDevice};
+use crate::api::app::{self, AppDevice, PlatformDevice};
+use crate::auth::account;
 use crate::error::AppError;
 use crate::resolve;
 
@@ -58,11 +59,13 @@ async fn app_view(ctx: &Ctx) -> Result<Option<Vec<AppDevice>>, CliError> {
     let Some(session) = ctx.account()? else {
         return Ok(None);
     };
-    if !session.signed_in() {
-        return Ok(None);
+    // An account is on record but nothing usable is stored (a refused
+    // password was forgotten, or a sign-in never finished): say so on every
+    // run rather than silently dropping rooms and Bluetooth-only devices.
+    if !session.signed_in() && !session.renewable() {
+        return Err(AppError::AccountNotAuthenticated.into());
     }
-    let app = GoveeApp::new(session.client_id.clone(), ctx.verbose)?;
-    let list = app.device_list(&session.token).await?;
+    let (_, list, _) = account::device_list(session, &ctx.creds, ctx.verbose).await?;
     Ok(Some(app::app_devices(&list)))
 }
 
