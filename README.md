@@ -116,9 +116,6 @@ session still works (`account_session.token`: `accepted`, `rejected`,
 session and the password. The MCP server never signs in; it reads with the
 stored session only.
 
-```console
-```
-
 Room writes prompt for confirmation unless `--force`; non-interactive runs
 (`--json`, a pipe, an agent) must pass `--force` or they stop with exit 6
 before touching anything. Every write is read back from the device list

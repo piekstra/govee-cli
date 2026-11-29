@@ -334,7 +334,7 @@ impl Source for LiveSource {
 
     async fn app_devices(&self) -> Result<Option<Vec<AppDevice>>, CliError> {
         let cfg: Config = self.store.load()?;
-        let Some(session) = account::load(&cfg, &self.creds)? else {
+        let Some(session) = account::load_token(&cfg, &self.creds)? else {
             return Ok(None);
         };
         if !session.signed_in() {

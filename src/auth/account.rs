@@ -130,7 +130,21 @@ pub(crate) async fn device_list_renewing<A: AppAuth>(
     let Some(password) = session.password.clone().filter(|p| !p.is_empty()) else {
         return Err(AppError::AccountNotAuthenticated.into());
     };
-    match app.login(&session.email, &password).await? {
+    let outcome = match app.login(&session.email, &password).await {
+        Ok(o) => o,
+        Err(e) if refused(&e) => {
+            // Forget the refused password so later runs do not send it again.
+            session.token.clear();
+            session.password = None;
+            save(&session)?;
+            return Err(CliError::Auth(format!(
+                "the Govee account session expired and Govee refused the stored password ({e}); \
+                 it has been forgotten. Sign in with `govee auth login-account --stdin`"
+            )));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    match outcome {
         LoginOutcome::Token { token, account_id } => {
             session.token = token;
             session.account_id = account_id;
@@ -140,6 +154,59 @@ pub(crate) async fn device_list_renewing<A: AppAuth>(
         }
         LoginOutcome::NeedsCode => Err(CliError::Auth(NEEDS_CODE.into())),
     }
+}
+
+/// Govee turned the credentials down, as opposed to failing: a 4xx status
+/// other than 429 in the body or on the wire. Transport errors, 5xx and rate
+/// limits are outages, and the stored password is kept through them.
+pub fn refused(e: &AppError) -> bool {
+    matches!(
+        e,
+        AppError::AccountNotAuthenticated
+            | AppError::Api {
+                error_code: Some(400..=499),
+                ..
+            }
+    ) && !matches!(
+        e,
+        // 429 is a rate limit; 455 is a wrong verification code, not a wrong password.
+        AppError::Api {
+            error_code: Some(429 | 455),
+            ..
+        }
+    )
+}
+
+/// Only what reading needs: the token and the client id it is bound to. The
+/// MCP server reads the session through this, so the password stored in the
+/// same item is never deserialized in that process.
+#[derive(Clone, Deserialize)]
+pub struct TokenSession {
+    pub token: String,
+    pub client_id: String,
+}
+
+impl std::fmt::Debug for TokenSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenSession")
+            .field("token", &"<redacted>")
+            .field("client_id", &self.client_id)
+            .finish()
+    }
+}
+
+impl TokenSession {
+    pub fn signed_in(&self) -> bool {
+        !self.token.is_empty()
+    }
+}
+
+/// [`load`] without the password.
+pub fn load_token(cfg: &Config, creds: &CredentialStore) -> Result<Option<TokenSession>, CliError> {
+    if cfg.username.is_none() {
+        return Ok(None);
+    }
+    creds.get_json(super::ACCOUNT_ITEM)
 }
 
 /// [`device_list_renewing`] with the live app client for `session`.
@@ -410,6 +477,82 @@ mod tests {
         .unwrap_err();
         assert!(matches!(e, CliError::Auth(_)), "{e:?}");
         assert_eq!(fake.calls.borrow().len(), 3);
+    }
+
+    #[test]
+    fn a_refused_stored_password_is_forgotten_and_exits_auth() {
+        let fake = Fake::default();
+        fake.lists.borrow_mut().push_back(rejected());
+        fake.logins.borrow_mut().push_back(Err(AppError::Api {
+            message: "login failed: wrong password".into(),
+            error_code: Some(401),
+        }));
+        let saved = RefCell::new(None);
+        let e = run(device_list_renewing(
+            &fake,
+            session("old", Some("pw")),
+            |s| {
+                *saved.borrow_mut() = Some(s.clone());
+                Ok(())
+            },
+        ))
+        .unwrap_err();
+        match e {
+            CliError::Auth(m) => assert!(m.contains("login-account --stdin"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        let saved = saved.borrow().clone().unwrap();
+        assert!(saved.password.is_none() && saved.token.is_empty());
+        assert_eq!(saved.client_id, "client");
+        assert!(!saved.renewable(), "the next run does not send it again");
+    }
+
+    #[test]
+    fn an_outage_during_renewal_keeps_the_password() {
+        let fake = Fake::default();
+        fake.lists.borrow_mut().push_back(rejected());
+        fake.logins.borrow_mut().push_back(Err(AppError::Api {
+            message: "HTTP 503".into(),
+            error_code: Some(503),
+        }));
+        let saved = RefCell::new(false);
+        let e = run(device_list_renewing(
+            &fake,
+            session("old", Some("pw")),
+            |_| {
+                *saved.borrow_mut() = true;
+                Ok(())
+            },
+        ))
+        .unwrap_err();
+        assert!(matches!(e, CliError::Upstream(_)), "{e:?}");
+        assert!(!*saved.borrow(), "nothing is forgotten on an outage");
+    }
+
+    #[test]
+    fn refusal_is_a_4xx_but_not_a_rate_limit() {
+        let api = |c| AppError::Api {
+            message: String::new(),
+            error_code: c,
+        };
+        assert!(refused(&api(Some(400))));
+        assert!(refused(&api(Some(401))));
+        assert!(refused(&AppError::AccountNotAuthenticated));
+        assert!(!refused(&api(Some(429))));
+        assert!(
+            !refused(&api(Some(455))),
+            "a wrong code is not a wrong password"
+        );
+        assert!(!refused(&api(Some(500))));
+        assert!(!refused(&api(None)));
+    }
+
+    #[test]
+    fn the_token_view_never_holds_the_password() {
+        let item = r#"{"token":"t","account_id":"1","client_id":"c","email":"someone@example.com","password":"secret-pw"}"#;
+        let t: TokenSession = serde_json::from_str(item).unwrap();
+        assert!(t.signed_in());
+        assert!(!format!("{t:?}").contains("secret-pw"));
     }
 
     #[test]

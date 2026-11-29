@@ -15,7 +15,7 @@ Claude Code specifics:
   the owner's Govee Home rooms; device control commands change real lights.
   Don't run them to "test"; the logic is unit-tested against fixtures. The same goes for
   `govee_power` and `govee_light`: `tests/mcp_stdio.rs` drives them against a stub.
-- **Secrets:** the API key and the account bearer live in the OS keychain
+- **Secrets:** the API key, the account bearer and the account password live in the OS keychain
   (`piekstra.govee`). Never print them, put them on argv, or write them to a
   file. A freshly built binary reading the keychain is a macOS prompt — keep
   tests and local checks on the config-gated, credential-free paths.

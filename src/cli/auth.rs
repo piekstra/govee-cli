@@ -38,8 +38,9 @@ pub enum AuthCommand {
         #[arg(long)]
         code: Option<String>,
         /// Read the password from stdin (`op read … | govee auth
-        /// login-account --stdin --email you@example.com`). Without it, the
-        /// stored password is used, else $GOVEE_PASSWORD, else a prompt
+        /// login-account --stdin --email you@example.com`). Without it,
+        /// $GOVEE_PASSWORD is used, else the password stored for this
+        /// email, else a prompt
         #[arg(long)]
         stdin: bool,
         /// Account email (with --stdin; otherwise prompted). Also
@@ -201,8 +202,10 @@ async fn status(ctx: &Ctx) -> Result<(), CliError> {
                 (Some(u), Some(Probe::Accepted), _) => format!("signed in as {u}"),
                 (Some(u), Some(Probe::Unknown), _) =>
                     format!("{u} (a token is stored; Govee could not be asked whether it is valid)"),
-                (Some(u), _, true) =>
-                    format!("{u} (session expired; the next room command signs in again with the stored password)"),
+                (Some(u), Some(Probe::Rejected), true) =>
+                    format!("{u} (session expired; the next room command will try to sign in again with the stored password)"),
+                (Some(u), None, true) =>
+                    format!("{u} (sign-in not finished; run `govee auth login-account --code <CODE>`, or without --code for a new code)"),
                 (Some(u), _, false) => format!("{u} (not signed in; run `govee auth login-account`)"),
                 (None, _, _) =>
                     "not signed in (run `govee auth login-account` for rooms)".to_string(),
@@ -214,9 +217,15 @@ async fn status(ctx: &Ctx) -> Result<(), CliError> {
 
 fn logout(ctx: &Ctx, args: &LogoutArgs) -> Result<(), CliError> {
     if ctx.cfg.username.is_some() && account::clear(&ctx.creds)? {
-        ctx.note("account session cleared");
+        ctx.note("account session and stored password cleared");
     }
     if args.forget {
+        // Ungated: --forget is the explicit "remove everything", and the item
+        // (password included) may outlive the config's record of it after
+        // `config unset username`.
+        if ctx.cfg.username.is_none() && account::clear(&ctx.creds)? {
+            ctx.note("account session and stored password cleared");
+        }
         if ctx.cfg.api_key_in_keychain {
             ctx.creds.delete(API_KEY_ITEM)?;
         }
@@ -259,8 +268,11 @@ fn set_credential(ctx: &Ctx, args: &SetCredentialArgs) -> Result<(), CliError> {
 }
 
 fn logout_account(ctx: &Ctx) -> Result<(), CliError> {
+    // Gated like every read, so a machine with nothing configured is never
+    // asked for keychain access; `auth logout --forget` removes the item
+    // even without the config's record of it.
     if ctx.cfg.username.is_none() {
-        ctx.note("no account session configured; nothing to clear");
+        ctx.note("no account session configured; nothing to clear (`govee auth logout --forget` removes any item left behind)");
         return Ok(());
     }
     account::clear(&ctx.creds)?;
@@ -338,13 +350,14 @@ async fn login_account(
     let stored_password = stored_password
         .filter(|p| !p.is_empty())
         .filter(|_| remembered_email_matches(&remembered_email_for_check, &email));
-    let password =
-        match password_source(
-            stdin,
-            env_password.is_some(),
-            stored_password.is_some(),
-            interactive,
-        ) {
+    let source = password_source(
+        stdin,
+        env_password.is_some(),
+        stored_password.is_some(),
+        interactive,
+    );
+    let mut password =
+        match source {
             PasswordSource::Stdin => {
                 let pw = read_stdin()?;
                 if pw.is_empty() {
@@ -353,7 +366,7 @@ async fn login_account(
                 pw
             }
             PasswordSource::Env => Secret::new(env_password.unwrap_or_default()),
-            PasswordSource::Stored => Secret::new(stored_password.unwrap_or_default()),
+            PasswordSource::Stored => Secret::new(stored_password.clone().unwrap_or_default()),
             PasswordSource::Prompt => Secret::prompt("Govee account password")?,
             PasswordSource::Missing => return Err(CliError::Usage(
                 "no password stored for this account: pass it on --stdin (or set $GOVEE_PASSWORD)"
@@ -362,35 +375,57 @@ async fn login_account(
         };
 
     let app = GoveeApp::new(client_id.clone(), ctx.verbose)?;
-    // Remember the identity before any network call so a code-resume finds it.
+    let identity = |token: String, account_id: String, password: Option<String>| AccountSession {
+        token,
+        account_id,
+        client_id: client_id.clone(),
+        email: email.clone(),
+        password,
+    };
+    // Remember the identity before any network call so a code-resume finds
+    // it. The password kept here is the one Govee last accepted, never the
+    // one about to be tried: a mistyped password must not replace it.
     account::store(
         &ctx.creds,
-        &AccountSession {
-            token: String::new(),
-            account_id: String::new(),
-            client_id: client_id.clone(),
-            email: email.clone(),
-            password: Some(password.expose().to_string()),
-        },
+        &identity(String::new(), String::new(), stored_password.clone()),
     )?;
     ctx.update_config(|c| c.username = Some(email.clone()))?;
 
     let mut code = code.map(str::to_string);
+    let mut retried_stored = false;
     loop {
-        match app
-            .login(&email, password.expose(), code.as_deref())
-            .await?
-        {
+        let outcome = match app.login(&email, password.expose(), code.as_deref()).await {
+            Ok(o) => o,
+            Err(e)
+                if account::refused(&e) && source == PasswordSource::Stored && !retried_stored =>
+            {
+                // The stored password no longer works (changed on Govee's
+                // side): forget it, then ask once at a terminal.
+                account::store(&ctx.creds, &identity(String::new(), String::new(), None))?;
+                if !interactive {
+                    return Err(CliError::Auth(format!(
+                        "Govee refused the stored password ({e}); it has been forgotten. Pass the \
+                         current one with `govee auth login-account --stdin` (or set $GOVEE_PASSWORD)"
+                    )));
+                }
+                ctx.note(&format!(
+                    "Govee refused the stored password ({e}); enter the current one."
+                ));
+                password = Secret::prompt("Govee account password")?;
+                retried_stored = true;
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        match outcome {
             LoginOutcome::Token { token, account_id } => {
                 account::store(
                     &ctx.creds,
-                    &AccountSession {
+                    &identity(
                         token,
-                        account_id: account_id.clone(),
-                        client_id,
-                        email: email.clone(),
-                        password: Some(password.expose().to_string()),
-                    },
+                        account_id.clone(),
+                        Some(password.expose().to_string()),
+                    ),
                 )?;
                 ctx.note(&format!(
                     "account session and password stored in the OS keychain ({})",
@@ -409,6 +444,16 @@ async fn login_account(
                         "Govee still wants a verification code; request a fresh one by running without --code".into(),
                     ));
                 }
+                // Govee asks for a code only after the password checks out,
+                // so the resume with --code can take it from the keychain.
+                account::store(
+                    &ctx.creds,
+                    &identity(
+                        String::new(),
+                        String::new(),
+                        Some(password.expose().to_string()),
+                    ),
+                )?;
                 app.request_code(&email).await?;
                 ctx.note(&format!("Govee emailed a verification code to {email}."));
                 if !interactive {

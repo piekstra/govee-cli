@@ -15,6 +15,13 @@
   `account_session.token` reads `accepted`, `rejected`, `unknown` or `none`, and
   `password_stored` says whether a renewal can happen.
 - `auth logout-account` removes the stored password with the session.
+- Only a password Govee has accepted is kept: a mistyped one never replaces it. One Govee later
+  refuses is forgotten, and the command exits 3 saying how to sign in again, so later runs do not
+  send it again. At a terminal, `auth login-account` then asks for the current password.
+- `auth logout` and `auth logout-account` remove the session and the stored password.
+  `auth logout --forget` removes them even when the config no longer records the account. The MCP server reads the item without the
+  password.
+- SECURITY.md and docs/api.md describe the stored password and the renewal.
 
 ## 0.4.2 — 2026-11-04
 
