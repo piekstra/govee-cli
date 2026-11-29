@@ -18,6 +18,12 @@ pub enum AppError {
     #[error("{0}")]
     DeviceNotFound(String),
 
+    /// Govee's login answered with a 4xx status in its own JSON body (not
+    /// 429): the credentials were turned down. Distinct from `Api`, which
+    /// also carries wire statuses from non-JSON answers (a proxy's HTML 403).
+    #[error("{message}")]
+    LoginRefused { message: String, status: i32 },
+
     #[error("{message}")]
     Api {
         message: String,
@@ -50,6 +56,9 @@ impl From<AppError> for CliError {
                 CliError::Auth(e.to_string())
             }
             AppError::DeviceNotFound(m) => CliError::NotFound(m),
+            AppError::LoginRefused { message, status } => {
+                CliError::Upstream(format!("{message} (Govee status {status})"))
+            }
             AppError::Api {
                 message,
                 error_code: Some(code),

@@ -59,8 +59,11 @@ async fn app_view(ctx: &Ctx) -> Result<Option<Vec<AppDevice>>, CliError> {
     let Some(session) = ctx.account()? else {
         return Ok(None);
     };
+    // An account is on record but nothing usable is stored (a refused
+    // password was forgotten, or a sign-in never finished): say so on every
+    // run rather than silently dropping rooms and Bluetooth-only devices.
     if !session.signed_in() && !session.renewable() {
-        return Ok(None);
+        return Err(AppError::AccountNotAuthenticated.into());
     }
     let (_, list, _) = account::device_list(session, &ctx.creds, ctx.verbose).await?;
     Ok(Some(app::app_devices(&list)))

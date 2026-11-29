@@ -14,6 +14,7 @@
 pub mod account;
 pub mod api_key;
 pub mod legacy;
+pub mod login;
 
 /// Keychain item holding the Platform API key.
 pub const API_KEY_ITEM: &str = "api_key";

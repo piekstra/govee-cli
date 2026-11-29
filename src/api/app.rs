@@ -170,15 +170,24 @@ impl GoveeApp {
                 message: "verification code wrong or expired".into(),
                 error_code: Some(455),
             }),
-            other => Err(AppError::Api {
-                message: format!(
+            other => {
+                let message = format!(
                     "login failed: {}",
                     v.get("message")
                         .and_then(Value::as_str)
                         .unwrap_or("no message")
-                ),
-                error_code: other.map(|n| n as i32),
-            }),
+                );
+                match other {
+                    Some(n @ 400..=499) if n != 429 => Err(AppError::LoginRefused {
+                        message,
+                        status: n as i32,
+                    }),
+                    other => Err(AppError::Api {
+                        message,
+                        error_code: other.map(|n| n as i32),
+                    }),
+                }
+            }
         }
     }
 

@@ -100,9 +100,9 @@ User-Agent: GoveeHome/7.4.10 (com.ihoment.GoVeeSensor; build:8; iOS 26.5.0) Alam
 Authorization: Bearer <token>            (after login)
 ```
 
-Responses carry their own `status` (200 on success; 401/403 → a renewal with
-the stored password, below, else exit 3 with a pointer at `auth login-account`)
-and `message`.
+Responses carry their own `status` (200 on success; 401/403 → exit 3 with a
+pointer at `auth login-account`; only the first device list of a `rooms` or
+`devices` command tries a renewal first, below) and `message`.
 
 **Trap — old `appVersion`s are rejected.** The header set mirrors the iOS
 app of 2026-08; a version Govee has retired gets a non-200 status with a
@@ -129,10 +129,13 @@ the read is gated.
 
 **Renewal.** When the device list answers 401/403 and a password is stored,
 `rooms` and `devices` sign in once with it and the same client id, save the
-new token and read the list again. A 454 stops with exit 3 (nothing is
-emailed; `auth login-account` requests the code). A 4xx other than 429 or 455
-forgets the stored password and exits 3. Transport errors, 5xx and 429 keep it
-and exit 5. The MCP server never renews.
+new token and read the list again. A 454 stops it (nothing is emailed;
+`auth login-account` requests the code). A 4xx other than 429 in the login's
+own JSON body forgets the stored password; a wire status from a non-JSON
+answer (a proxy's HTML 403), a 5xx or a 429 keeps it. For `rooms` these end
+with exit 3 (auth) or 5 (upstream). `devices list|get` turn them into a
+warning on stderr and exit by the Platform result. The MCP server never
+renews.
 
 Since 2026-05 Govee asks for the code on every login from a new client, so a
 headless login is always two invocations (`code_sent`, then `--code`).

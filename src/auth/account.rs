@@ -156,25 +156,12 @@ pub(crate) async fn device_list_renewing<A: AppAuth>(
     }
 }
 
-/// Govee turned the credentials down, as opposed to failing: a 4xx status
-/// other than 429 in the body or on the wire. Transport errors, 5xx and rate
-/// limits are outages, and the stored password is kept through them.
+/// Govee's login turned the credentials down in its own answer, as opposed
+/// to failing: transport errors, wire statuses from non-JSON answers (a
+/// proxy's HTML 403), 5xx and rate limits are outages, and the stored
+/// password is kept through them.
 pub fn refused(e: &AppError) -> bool {
-    matches!(
-        e,
-        AppError::AccountNotAuthenticated
-            | AppError::Api {
-                error_code: Some(400..=499),
-                ..
-            }
-    ) && !matches!(
-        e,
-        // 429 is a rate limit; 455 is a wrong verification code, not a wrong password.
-        AppError::Api {
-            error_code: Some(429 | 455),
-            ..
-        }
-    )
+    matches!(e, AppError::LoginRefused { .. })
 }
 
 /// Only what reading needs: the token and the client id it is bound to. The
@@ -483,10 +470,12 @@ mod tests {
     fn a_refused_stored_password_is_forgotten_and_exits_auth() {
         let fake = Fake::default();
         fake.lists.borrow_mut().push_back(rejected());
-        fake.logins.borrow_mut().push_back(Err(AppError::Api {
-            message: "login failed: wrong password".into(),
-            error_code: Some(401),
-        }));
+        fake.logins
+            .borrow_mut()
+            .push_back(Err(AppError::LoginRefused {
+                message: "login failed: wrong password".into(),
+                status: 401,
+            }));
         let saved = RefCell::new(None);
         let e = run(device_list_renewing(
             &fake,
@@ -530,21 +519,20 @@ mod tests {
     }
 
     #[test]
-    fn refusal_is_a_4xx_but_not_a_rate_limit() {
+    fn only_a_login_refusal_in_govees_answer_counts_as_refused() {
         let api = |c| AppError::Api {
             message: String::new(),
             error_code: c,
         };
-        assert!(refused(&api(Some(400))));
-        assert!(refused(&api(Some(401))));
-        assert!(refused(&AppError::AccountNotAuthenticated));
-        assert!(!refused(&api(Some(429))));
-        assert!(
-            !refused(&api(Some(455))),
-            "a wrong code is not a wrong password"
-        );
-        assert!(!refused(&api(Some(500))));
-        assert!(!refused(&api(None)));
+        assert!(refused(&AppError::LoginRefused {
+            message: String::new(),
+            status: 400,
+        }));
+        // A wire 403 from a proxy, a 408, a 5xx or a rate limit is an outage.
+        for c in [Some(403), Some(408), Some(429), Some(455), Some(500), None] {
+            assert!(!refused(&api(c)), "{c:?}");
+        }
+        assert!(!refused(&AppError::AccountNotAuthenticated));
     }
 
     #[test]

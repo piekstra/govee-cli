@@ -10,10 +10,10 @@ use pk_cli_secrets::{read_stdin, Secret};
 use serde_json::json;
 
 use super::{prompt_line, Ctx};
-use crate::api::app::{GoveeApp, LoginOutcome};
+use crate::api::app::GoveeApp;
 use crate::api::client::GoveeApi;
 use crate::auth::account::{self, AccountSession, Probe};
-use crate::auth::{api_key, legacy, ACCOUNT_ITEM, API_KEY_ITEM};
+use crate::auth::{api_key, legacy, login, ACCOUNT_ITEM, API_KEY_ITEM};
 
 #[derive(Subcommand, Debug)]
 pub enum AuthCommand {
@@ -205,7 +205,7 @@ async fn status(ctx: &Ctx) -> Result<(), CliError> {
                 (Some(u), Some(Probe::Rejected), true) =>
                     format!("{u} (session expired; the next room command will try to sign in again with the stored password)"),
                 (Some(u), None, true) =>
-                    format!("{u} (sign-in not finished; run `govee auth login-account --code <CODE>`, or without --code for a new code)"),
+                    format!("{u} (no session token; the next room command will try the stored password. Waiting on an emailed code? run `govee auth login-account --code <CODE>`)"),
                 (Some(u), _, false) => format!("{u} (not signed in; run `govee auth login-account`)"),
                 (None, _, _) =>
                     "not signed in (run `govee auth login-account` for rooms)".to_string(),
@@ -222,8 +222,14 @@ fn logout(ctx: &Ctx, args: &LogoutArgs) -> Result<(), CliError> {
     if args.forget {
         // Ungated: --forget is the explicit "remove everything", and the item
         // (password included) may outlive the config's record of it after
-        // `config unset username`.
-        if ctx.cfg.username.is_none() && account::clear(&ctx.creds)? {
+        // `config unset username`. Like the connector token, a failure here
+        // is reported after the rest is removed, never instead of it.
+        let orphan = if ctx.cfg.username.is_none() {
+            account::clear(&ctx.creds)
+        } else {
+            Ok(false)
+        };
+        if let Ok(true) = orphan {
             ctx.note("account session and stored password cleared");
         }
         if ctx.cfg.api_key_in_keychain {
@@ -233,6 +239,12 @@ fn logout(ctx: &Ctx, args: &LogoutArgs) -> Result<(), CliError> {
         // is not running, or a prompt declined, must not leave the config behind it.
         let token = ctx.creds.delete(pk_cli_mcp::HTTP_TOKEN_ACCOUNT);
         ctx.store.clear()?;
+        orphan.map_err(|e| {
+            CliError::Keychain(format!(
+                "the config is cleared, but the account item (session and password) could not be \
+                 removed, if there is one: {e}"
+            ))
+        })?;
         let token_removed = token.map_err(connector_token_stays)?;
         ctx.note("API key removed from the keychain; config cleared");
         ctx.note(&pk_cli_mcp::forget_note(crate::BIN, token_removed));
@@ -356,7 +368,7 @@ async fn login_account(
         stored_password.is_some(),
         interactive,
     );
-    let mut password =
+    let password =
         match source {
             PasswordSource::Stdin => {
                 let pw = read_stdin()?;
@@ -375,104 +387,59 @@ async fn login_account(
         };
 
     let app = GoveeApp::new(client_id.clone(), ctx.verbose)?;
-    let identity = |token: String, account_id: String, password: Option<String>| AccountSession {
-        token,
-        account_id,
-        client_id: client_id.clone(),
-        email: email.clone(),
-        password,
-    };
-    // Remember the identity before any network call so a code-resume finds
-    // it. The password kept here is the one Govee last accepted, never the
-    // one about to be tried: a mistyped password must not replace it.
-    account::store(
-        &ctx.creds,
-        &identity(String::new(), String::new(), stored_password.clone()),
-    )?;
     ctx.update_config(|c| c.username = Some(email.clone()))?;
-
-    let mut code = code.map(str::to_string);
-    let mut retried_stored = false;
-    loop {
-        let outcome = match app.login(&email, password.expose(), code.as_deref()).await {
-            Ok(o) => o,
-            Err(e)
-                if account::refused(&e) && source == PasswordSource::Stored && !retried_stored =>
-            {
-                // The stored password no longer works (changed on Govee's
-                // side): forget it, then ask once at a terminal.
-                account::store(&ctx.creds, &identity(String::new(), String::new(), None))?;
-                if !interactive {
-                    return Err(CliError::Auth(format!(
-                        "Govee refused the stored password ({e}); it has been forgotten. Pass the \
-                         current one with `govee auth login-account --stdin` (or set $GOVEE_PASSWORD)"
-                    )));
-                }
-                ctx.note(&format!(
-                    "Govee refused the stored password ({e}); enter the current one."
-                ));
-                password = Secret::prompt("Govee account password")?;
-                retried_stored = true;
-                continue;
-            }
-            Err(e) => return Err(e.into()),
-        };
-        match outcome {
-            LoginOutcome::Token { token, account_id } => {
-                account::store(
-                    &ctx.creds,
-                    &identity(
-                        token,
-                        account_id.clone(),
-                        Some(password.expose().to_string()),
-                    ),
-                )?;
-                ctx.note(&format!(
-                    "account session and password stored in the OS keychain ({})",
-                    ctx.creds.service()
-                ));
-                emit_one(
-                    ctx.json,
-                    "account-login",
-                    json!({ "status": "authenticated", "email": email, "account_id": account_id }),
-                );
-                return Ok(());
-            }
-            LoginOutcome::NeedsCode => {
-                if code.is_some() {
-                    return Err(CliError::Upstream(
-                        "Govee still wants a verification code; request a fresh one by running without --code".into(),
-                    ));
-                }
-                // Govee asks for a code only after the password checks out,
-                // so the resume with --code can take it from the keychain.
-                account::store(
-                    &ctx.creds,
-                    &identity(
-                        String::new(),
-                        String::new(),
-                        Some(password.expose().to_string()),
-                    ),
-                )?;
-                app.request_code(&email).await?;
-                ctx.note(&format!("Govee emailed a verification code to {email}."));
-                if !interactive {
-                    emit_one(
-                        ctx.json,
-                        "account-login",
-                        json!({
-                            "status": "code_sent",
-                            "email": email,
-                            "next": "re-run `govee auth login-account --code <CODE>` (the password is stored)",
-                        }),
-                    );
-                    return Ok(());
-                }
-                let c = prompt_line("Verification code", None)?;
-                code = Some(c);
-            }
+    let creds = &ctx.creds;
+    let mut save = |token: &str, account_id: &str, password: Option<&str>| {
+        account::store(
+            creds,
+            &AccountSession {
+                token: token.to_string(),
+                account_id: account_id.to_string(),
+                client_id: client_id.clone(),
+                email: email.clone(),
+                password: password.map(str::to_string),
+            },
+        )
+    };
+    let finished = login::run(
+        &app,
+        login::Attempt {
+            email: &email,
+            password,
+            from_store: source == PasswordSource::Stored,
+            accepted: stored_password,
+            code: code.map(str::to_string),
+            interactive,
+        },
+        &mut save,
+        &mut || Secret::prompt("Govee account password"),
+        &mut || prompt_line("Verification code", None),
+        &mut |m| ctx.note(m),
+    )
+    .await?;
+    match finished {
+        login::Finished::Authenticated { account_id } => {
+            ctx.note(&format!(
+                "account session and password stored in the OS keychain ({})",
+                ctx.creds.service()
+            ));
+            emit_one(
+                ctx.json,
+                "account-login",
+                json!({ "status": "authenticated", "email": email, "account_id": account_id }),
+            );
         }
+        login::Finished::CodeSent => emit_one(
+            ctx.json,
+            "account-login",
+            json!({
+                "status": "code_sent",
+                "email": email,
+                "next": "re-run `govee auth login-account --code <CODE>` (the password is stored)",
+            }),
+        ),
     }
+    Ok(())
 }
 
 /// Where `auth login-account` takes the password from.
