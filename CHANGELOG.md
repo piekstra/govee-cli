@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0 — 2026-11-29
+
+- `auth login-account` keeps the account password in the keychain with the session, in the same
+  item. When Govee expires the session, `rooms` and `devices` sign in again with it once, with
+  the same client id, and save the new token. If Govee wants a new emailed code instead, the
+  command stops with exit 3 and says to run `auth login-account`, which emails the code and then
+  needs only `--code`. A renewal never sends an email by itself. The MCP server still never signs
+  in.
+- `auth login-account` takes the stored password when no `--stdin` or `$GOVEE_PASSWORD` is
+  given, and only for the email it was stored with. `--stdin` and `$GOVEE_PASSWORD` still win.
+- `auth status` asks Govee whether the stored session works. `account_session.signed_in` is now
+  Govee's answer, not merely a stored token. It was `true` for a session Govee had expired.
+  `account_session.token` reads `accepted`, `rejected`, `unknown` or `none`, and
+  `password_stored` says whether a renewal can happen.
+- `auth logout-account` removes the stored password with the session.
+
 ## 0.4.2 — 2026-11-04
 
 - `auth logout --forget` says what it does not end: a running `govee mcp --http` keeps the token it started with, and one on `$GOVEE_MCP_TOKEN` never had an item to remove.

@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use super::output::emit_list_with;
 use super::Ctx;
 use crate::api::app::{app_devices, AppDevice, Connectivity, GoveeApp};
+use crate::auth::account;
 use crate::error::AppError;
 
 #[derive(Subcommand, Debug)]
@@ -199,11 +200,11 @@ impl Session {
 pub async fn handle(ctx: &Ctx, cmd: &RoomsCommand) -> Result<(), CliError> {
     validate(cmd, ctx.interactive)?;
     let account = ctx.require_account()?;
+    let (account, list, app) = account::device_list(account, &ctx.creds, ctx.verbose).await?;
     let s = Session {
-        app: GoveeApp::new(account.client_id.clone(), ctx.verbose)?,
-        token: account.token.clone(),
+        app,
+        token: account.token,
     };
-    let list = s.list().await?;
     let rooms = rooms_of(&list);
     let devices = app_devices(&list);
 
