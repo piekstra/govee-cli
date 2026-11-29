@@ -37,7 +37,9 @@ Run `make verify` before considering a change done — it's exactly what CI runs
   session and the account password as one JSON keychain item,
   `get_json`/`set_json`; `device_list` renews an expired session once with
   the stored password and stops on a code request, `probe` backs
-  `auth status`), `legacy` (the
+  `auth status`), `login` (the `auth login-account` attempt loop and its
+  password persistence rules, tested against a scripted `AccountLogin`
+  fake), `legacy` (the
   one-time move from 0.1's `govee-cli` service via
   `CredentialStore::migrate_from`).
 - `src/api/client.rs` — the Platform API (async reqwest, `Govee-API-Key`

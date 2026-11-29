@@ -148,47 +148,7 @@ impl GoveeApp {
         let v = self
             .post("/account/rest/account/v2/login", body, None)
             .await?;
-        match v.get("status").and_then(Value::as_i64) {
-            Some(200) => {
-                let client = v.get("client").cloned().unwrap_or(Value::Null);
-                let token = client
-                    .get("token")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| AppError::Api {
-                        message: "login succeeded but no token in response".into(),
-                        error_code: None,
-                    })?
-                    .to_string();
-                let account_id = client
-                    .get("accountId")
-                    .map(|a| a.to_string().trim_matches('"').to_string())
-                    .unwrap_or_default();
-                Ok(LoginOutcome::Token { token, account_id })
-            }
-            Some(454) => Ok(LoginOutcome::NeedsCode),
-            Some(455) => Err(AppError::Api {
-                message: "verification code wrong or expired".into(),
-                error_code: Some(455),
-            }),
-            other => {
-                let message = format!(
-                    "login failed: {}",
-                    v.get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("no message")
-                );
-                match other {
-                    Some(n @ 400..=499) if n != 429 => Err(AppError::LoginRefused {
-                        message,
-                        status: n as i32,
-                    }),
-                    other => Err(AppError::Api {
-                        message,
-                        error_code: other.map(|n| n as i32),
-                    }),
-                }
-            }
-        }
+        parse_login(&v)
     }
 
     /// The app's device list: devices with `groupId`, plus the `groups`
@@ -226,6 +186,92 @@ fn status_ok(v: &Value, what: &str) -> Result<(), AppError> {
             ),
             error_code: other.map(|n| n as i32),
         }),
+    }
+}
+
+/// Classify a login answer. Which statuses become [`AppError::LoginRefused`]
+/// decides whether a stored password is forgotten, so this is a pure function
+/// with table tests: only a 4xx other than 429 in Govee's own `status`.
+pub fn parse_login(v: &Value) -> Result<LoginOutcome, AppError> {
+    match v.get("status").and_then(Value::as_i64) {
+        Some(200) => {
+            let client = v.get("client").cloned().unwrap_or(Value::Null);
+            let token = client
+                .get("token")
+                .and_then(Value::as_str)
+                .ok_or_else(|| AppError::Api {
+                    message: "login succeeded but no token in response".into(),
+                    error_code: None,
+                })?
+                .to_string();
+            let account_id = client
+                .get("accountId")
+                .map(|a| a.to_string().trim_matches('"').to_string())
+                .unwrap_or_default();
+            Ok(LoginOutcome::Token { token, account_id })
+        }
+        Some(454) => Ok(LoginOutcome::NeedsCode),
+        Some(455) => Err(AppError::Api {
+            message: "verification code wrong or expired".into(),
+            error_code: Some(455),
+        }),
+        other => {
+            let message = format!(
+                "login failed: {}",
+                v.get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("no message")
+            );
+            match other {
+                Some(n @ 400..=499) if n != 429 => Err(AppError::LoginRefused {
+                    message,
+                    status: n as i32,
+                }),
+                other => Err(AppError::Api {
+                    message,
+                    error_code: other.map(|n| n as i32),
+                }),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod login_parse_tests {
+    use super::*;
+
+    fn kind(v: Value) -> String {
+        match parse_login(&v) {
+            Ok(LoginOutcome::Token { token, account_id }) => format!("token:{token}:{account_id}"),
+            Ok(LoginOutcome::NeedsCode) => "needs_code".into(),
+            Err(AppError::LoginRefused { status, .. }) => format!("refused:{status}"),
+            Err(AppError::Api { error_code, .. }) => format!("api:{error_code:?}"),
+            Err(e) => format!("other:{e}"),
+        }
+    }
+
+    #[test]
+    fn only_a_4xx_other_than_429_is_a_refusal() {
+        let ok = json!({"status": 200, "client": {"token": "t", "accountId": 7}});
+        assert_eq!(kind(ok), "token:t:7");
+        assert_eq!(kind(json!({"status": 200, "client": {}})), "api:None");
+        assert_eq!(kind(json!({"status": 454})), "needs_code");
+        assert_eq!(kind(json!({"status": 455})), "api:Some(455)");
+        assert_eq!(kind(json!({"status": 400, "message": "x"})), "refused:400");
+        assert_eq!(kind(json!({"status": 401})), "refused:401");
+        assert_eq!(kind(json!({"status": 429})), "api:Some(429)");
+        assert_eq!(kind(json!({"status": 500})), "api:Some(500)");
+        assert_eq!(kind(json!({"message": "no status"})), "api:None");
+    }
+
+    #[test]
+    fn a_refusal_exits_like_any_upstream_answer() {
+        let e: pk_cli_core::CliError = AppError::LoginRefused {
+            message: "login failed: x".into(),
+            status: 400,
+        }
+        .into();
+        assert!(matches!(e, pk_cli_core::CliError::Upstream(m) if m.contains("400")));
     }
 }
 

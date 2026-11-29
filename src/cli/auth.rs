@@ -239,13 +239,22 @@ fn logout(ctx: &Ctx, args: &LogoutArgs) -> Result<(), CliError> {
         // is not running, or a prompt declined, must not leave the config behind it.
         let token = ctx.creds.delete(pk_cli_mcp::HTTP_TOKEN_ACCOUNT);
         ctx.store.clear()?;
-        orphan.map_err(|e| {
-            CliError::Keychain(format!(
-                "the config is cleared, but the account item (session and password) could not be \
-                 removed, if there is one: {e}"
-            ))
-        })?;
-        let token_removed = token.map_err(connector_token_stays)?;
+        let token_removed = match (orphan, token) {
+            (Err(a), Err(t)) => {
+                return Err(CliError::Keychain(format!(
+                    "the config is cleared, but neither the account item (session and password) \
+                     nor the connector token of `govee mcp --http` could be removed, if they \
+                     exist: {a}; {t}"
+                )))
+            }
+            (Err(a), Ok(_)) => {
+                return Err(CliError::Keychain(format!(
+                    "the config is cleared, but the account item (session and password) could not \
+                     be removed, if there is one: {a}"
+                )))
+            }
+            (Ok(_), token) => token.map_err(connector_token_stays)?,
+        };
         ctx.note("API key removed from the keychain; config cleared");
         ctx.note(&pk_cli_mcp::forget_note(crate::BIN, token_removed));
     } else {
