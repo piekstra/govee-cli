@@ -1035,6 +1035,21 @@ fn a_key_passed_in_points_at_where_it_is_set() {
     assert!(!text.contains("auth login"), "{text}");
 }
 
+/// A read the keychain did not give has a reason since cli-common v0.56.0: the fix says
+/// nothing stored is lost and asks for no new sign-in.
+#[test]
+fn a_key_not_read_asks_for_no_sign_in() {
+    let (tools, fake) = home();
+    *fake.open_fails.borrow_mut() = Some(
+        CliError::Keychain("reading credential: denied".into())
+            .because(pk_cli_core::Reason::KeyNotRead),
+    );
+    let text = failed(&tools, DEVICES_TOOL, json!({}));
+    assert!(!text.starts_with("auth:"), "{text}");
+    assert!(text.contains("Nothing stored is lost"), "{text}");
+    assert!(!text.contains("auth login"), "{text}");
+}
+
 #[test]
 fn a_keychain_failure_is_not_called_a_bad_key() {
     let (tools, fake) = home();

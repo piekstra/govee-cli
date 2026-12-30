@@ -139,7 +139,7 @@ async fn get(ctx: &Ctx, device: &str) -> Result<(), CliError> {
         // devices, which `devices list` shows and this command must honour.
         // Same ladder, over the app-only rows; with no app view the Platform
         // verdict stands.
-        Err(CliError::NotFound(reason)) => {
+        Err(not_found) if matches!(not_found.base(), CliError::NotFound(_)) => {
             let rows = app::merge_app_view(&[], app.as_deref());
             let hit = match pick(
                 &rows,
@@ -149,7 +149,7 @@ async fn get(ctx: &Ctx, device: &str) -> Result<(), CliError> {
                 "device",
             ) {
                 Ok(hit) => hit,
-                Err(_) if rows.is_empty() => return Err(CliError::NotFound(reason)),
+                Err(_) if rows.is_empty() => return Err(not_found),
                 Err(e) => return Err(e),
             };
             let mut v = serde_json::to_value(hit).map_err(AppError::from)?;

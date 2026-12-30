@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.1 — 2026-12-30
+
+- Built on cli-common v0.60.0, up from v0.29.0: `self-update` re-signs with the Apple Development
+  identity when the keychain has one, so an update no longer brings back a keychain dialog.
+- **A command that nobody watches no longer waits for ever for the keychain.** Without a terminal it
+  ends after 60 seconds with exit 3 (`key_not_read`). Do not run it again at once, since each run
+  raises another dialog: answer the dialog first. `GOVEE_KEYCHAIN_WAIT` sets another wait in
+  seconds, `0` for none.
+- `govee mcp`: a keychain read that was not given tells the model that nothing stored is lost and
+  asks for no new sign-in, also for a `room` filter. The tool descriptions are shorter, to stay
+  inside the 8,000-character budget now that each list's output schema carries `warnings`.
+
 ## 0.5.0 — 2026-11-29
 
 - `auth login-account` keeps the account password in the keychain with the session, in the same

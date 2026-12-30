@@ -583,9 +583,8 @@ impl<S: Source> Toolset for GoveeTools<S> {
                 DEVICES_TOOL,
                 "List Govee devices",
                 "Lists the devices on the user's Govee account, changing nothing. Use it to find \
-                 a device's exact name and what the tools can change on it. Returns items with \
-                 name, kind, room (with a Govee Home sign-in), controls (empty when a tool cannot \
-                 change it) and connectivity, plus returned and next_cursor.",
+                 a device's exact name and what the tools can change on it. controls is empty \
+                 when no tool can change the device.",
             )
             .input::<DevicesArgs>()
             .output::<DevicesResult>(),
@@ -593,9 +592,8 @@ impl<S: Source> Toolset for GoveeTools<S> {
                 STATE_TOOL,
                 "Read a Govee device's state",
                 "Reads one device's current state, changing nothing. Use it to answer whether a \
-                 light is on or what a sensor reads. Returns name, online (false means the rest \
-                 is stale), power, brightness, color, color_temp_k and readings; a field Govee \
-                 did not report is absent.",
+                 light is on or what a sensor reads. online false means the rest is stale, and a \
+                 field Govee did not report is absent.",
             )
             .input::<StateArgs>()
             .output::<DeviceState>(),
@@ -603,8 +601,7 @@ impl<S: Source> Toolset for GoveeTools<S> {
                 SCENES_TOOL,
                 "List a Govee device's scenes",
                 "Lists the scenes and saved snapshots one device offers, changing nothing. Use \
-                 it to find the name govee_light takes. Returns device, and items with name and \
-                 kind, plus returned and next_cursor. Narrow with name.",
+                 it to find the name govee_light takes. Narrow with name.",
             )
             .input::<ScenesArgs>()
             .output::<ScenesResult>(),
@@ -613,8 +610,7 @@ impl<S: Source> Toolset for GoveeTools<S> {
                 "Turn a Govee light or plug on or off",
                 "Turns one light or plug on or off, only when the user asked for this now. It takes \
                  one device by its full name or id, and refuses other kinds of device, such as a \
-                 heater. Returns device (the state read back), requested, confirmed (true when \
-                 the read-back showed it) and note.",
+                 heater. confirmed is true when the state read back showed the change.",
                 false,
             )
             .idempotent(true)
@@ -625,8 +621,8 @@ impl<S: Source> Toolset for GoveeTools<S> {
                 "Set one Govee light",
                 "Sets one light's brightness, color, color temperature or scene, only when the user \
                  asked for this now: pass exactly one. It takes one device by its full name or \
-                 id. Returns device (the state read back), requested, confirmed (true when the \
-                 read-back showed it; never for a scene, which Govee does not report) and note.",
+                 id. confirmed is true when the state read back showed the change, never for a \
+                 scene, which Govee does not report.",
                 false,
             )
             .idempotent(true)
@@ -911,7 +907,9 @@ fn unconfirmed_note(
 }
 
 fn rooms_failed(e: CliError) -> ToolError {
-    let auth = matches!(e, CliError::Auth(_));
+    // A keychain that did not give the sign-in is exit 3 too, and has its own fix from the
+    // library: a new sign-in is not it.
+    let auth = e.is_auth() && !e.key_not_given();
     let error = tool_err(e);
     if auth {
         error.with_fix(
@@ -1142,21 +1140,25 @@ fn pick_scene(options: &[SceneOption], name: &str) -> Result<SceneOption, CliErr
     }
 }
 
-/// A provider failure as a tool error, with the fix that one has.
+/// A provider failure as a tool error, with the fix that one has. A keychain read that failed
+/// carries a reason since cli-common v0.56.0 (`key_not_read`, `keychain_unreachable`), and the
+/// library's conversion has the fix for each: nothing stored is lost, so no new sign-in.
 fn tool_err(e: CliError) -> ToolError {
-    match e {
-        CliError::NotFound(m) => ToolError::not_found(m).with_fix(format!(
+    match e.base() {
+        CliError::NotFound(m) => ToolError::not_found(m.clone()).with_fix(format!(
             "Call {DEVICES_TOOL} for the exact names, then call again"
         )),
         // A person's answer to a prompt, or a keyring that is not running: not a bad key.
-        CliError::Keychain(m) => ToolError::other(format!("the keychain could not be used: {m}"))
-            .with_fix(if cfg!(target_os = "macos") {
-                "Ask the user to allow `govee` in the keychain prompt, or in Keychain Access, \
+        CliError::Keychain(m) if e.reason().is_none() => ToolError::other(format!(
+            "the keychain could not be used: {m}"
+        ))
+        .with_fix(if cfg!(target_os = "macos") {
+            "Ask the user to allow `govee` in the keychain prompt, or in Keychain Access, \
                  then call the tool again"
-            } else {
-                "Ask the user to unlock or start their desktop keyring, then call the tool again"
-            }),
-        other => other.into(),
+        } else {
+            "Ask the user to unlock or start their desktop keyring, then call the tool again"
+        }),
+        _ => e.into(),
     }
 }
 
