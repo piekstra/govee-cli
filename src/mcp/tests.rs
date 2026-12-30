@@ -30,6 +30,8 @@ struct Fake {
     states: RefCell<VecDeque<Result<Value, String>>>,
     scenes: RefCell<Value>,
     app: RefCell<Option<Result<Vec<AppDevice>, String>>>,
+    /// A typed failure of the account's read, ahead of `app`.
+    app_fails: RefCell<Option<CliError>>,
     control_fails: Cell<bool>,
     control_answer_lost: Cell<bool>,
     open_fails: RefCell<Option<CliError>>,
@@ -134,6 +136,9 @@ impl Source for Rc<Fake> {
     }
 
     async fn app_devices(&self) -> Result<Option<Vec<AppDevice>>, CliError> {
+        if let Some(e) = self.app_fails.borrow_mut().take() {
+            return Err(e);
+        }
         match self.app.borrow().as_ref() {
             None => Ok(None),
             Some(Ok(rows)) => Ok(Some(rows.clone())),
@@ -424,6 +429,33 @@ fn a_failing_account_session_leaves_the_devices_and_a_note() {
     let text = failed(&tools, DEVICES_TOOL, json!({"room": "office"}));
     assert!(text.starts_with("auth:"), "{text}");
     assert!(text.contains("without room"), "{text}");
+}
+
+/// An exit-3 failure with a typed reason still gets the account's fix for a room filter.
+#[test]
+fn a_detailed_auth_failure_of_the_account_names_the_account_sign_in() {
+    let (tools, fake) = home();
+    *fake.app_fails.borrow_mut() = Some(
+        CliError::Auth("Govee refused the account session".into())
+            .because(pk_cli_core::Reason::CredentialRefused),
+    );
+    let text = failed(&tools, DEVICES_TOOL, json!({"room": "office"}));
+    assert!(text.starts_with("auth:"), "{text}");
+    assert!(text.contains("without room"), "{text}");
+    assert!(text.contains("govee auth login-account"), "{text}");
+}
+
+/// A keychain dialog left unanswered is exit 3 as well, but a new sign-in is not its fix.
+#[test]
+fn an_unanswered_keychain_for_the_account_asks_for_no_sign_in() {
+    let (tools, fake) = home();
+    *fake.app_fails.borrow_mut() = Some(
+        CliError::Auth("the keychain's dialog was not answered in 60 s".into())
+            .because(pk_cli_core::Reason::KeyNotRead),
+    );
+    let text = failed(&tools, DEVICES_TOOL, json!({"room": "office"}));
+    assert!(text.contains("Nothing stored is lost"), "{text}");
+    assert!(!text.contains("login-account"), "{text}");
 }
 
 #[test]
@@ -1032,6 +1064,34 @@ fn a_key_passed_in_points_at_where_it_is_set() {
     assert!(text.starts_with("auth:"), "{text}");
     assert!(text.contains("extension's settings"), "{text}");
     assert!(text.contains("GOVEE_API_KEY"), "{text}");
+    assert!(!text.contains("auth login"), "{text}");
+}
+
+/// A read the keychain did not give has a reason since cli-common v0.56.0: the fix says
+/// nothing stored is lost and asks for no new sign-in.
+#[test]
+fn a_key_not_read_asks_for_no_sign_in() {
+    let (tools, fake) = home();
+    *fake.open_fails.borrow_mut() = Some(
+        CliError::Keychain("reading credential: denied".into())
+            .because(pk_cli_core::Reason::KeyNotRead),
+    );
+    let text = failed(&tools, DEVICES_TOOL, json!({}));
+    assert!(!text.starts_with("auth:"), "{text}");
+    assert!(text.contains("Nothing stored is lost"), "{text}");
+    assert!(!text.contains("auth login"), "{text}");
+}
+
+/// A server that outlived its login session is told to restart, not to sign in.
+#[test]
+fn an_unreachable_keychain_asks_for_a_restart() {
+    let (tools, fake) = home();
+    *fake.open_fails.borrow_mut() = Some(
+        CliError::Keychain("the keychain cannot be reached".into())
+            .because(pk_cli_core::Reason::KeychainUnreachable),
+    );
+    let text = failed(&tools, DEVICES_TOOL, json!({}));
+    assert!(text.contains("restart the MCP server"), "{text}");
     assert!(!text.contains("auth login"), "{text}");
 }
 
